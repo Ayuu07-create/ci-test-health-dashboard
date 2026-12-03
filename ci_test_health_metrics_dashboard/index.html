@@ -1,0 +1,2042 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CI Test Health & Telemetry Dashboard</title>
+  <!-- Tailwind CSS via CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Chart.js via CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+          colors: {
+            telemetry: {
+              bg: '#090d16',
+              surface: '#0f172a',
+              card: '#111c33',
+              border: '#1e293b',
+              borderBright: '#334155',
+              accent: '#38bdf8',
+              emerald: '#10b981',
+              amber: '#f59e0b',
+              rose: '#f43f5e',
+              violet: '#a78bfa',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* Custom scrollbar & subtle telemetry polish */
+    :root {
+      color-scheme: dark;
+    }
+
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: #090d16;
+      color: #f1f5f9;
+      overflow-x: hidden;
+    }
+
+    .font-mono-num {
+      font-family: 'JetBrains Mono', monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Subtle grid background for DevOps observability feel */
+    .telemetry-grid-bg {
+      background-image:
+        radial-gradient(circle at 15% 0%, rgba(56, 189, 248, 0.08), transparent 45%),
+        radial-gradient(circle at 85% 10%, rgba(16, 185, 129, 0.06), transparent 40%),
+        linear-gradient(to right, rgba(30, 41, 59, 0.25) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(30, 41, 59, 0.25) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+    }
+
+    .glass-card {
+      background: rgba(17, 28, 51, 0.82);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(51, 65, 85, 0.65);
+      border-radius: 0.875rem;
+      transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .glass-card:hover {
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+
+    /* Custom thin scrollbars */
+    ::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0b1120;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #26354d;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #3b5070;
+    }
+
+    /* Custom tooltip styling for metric formulas */
+    .info-tooltip {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .info-tooltip .tooltip-panel {
+      visibility: hidden;
+      opacity: 0;
+      width: 250px;
+      background-color: #020617;
+      color: #e2e8f0;
+      text-align: left;
+      border-radius: 0.625rem;
+      padding: 0.625rem 0.75rem;
+      border: 1px solid #334155;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+      position: absolute;
+      z-index: 50;
+      bottom: calc(100% + 8px);
+      right: 0;
+      font-size: 0.72rem;
+      line-height: 1.4;
+      font-weight: 400;
+      pointer-events: none;
+      transition: opacity 0.15s ease, visibility 0.15s ease;
+    }
+
+    .info-tooltip:hover .tooltip-panel,
+    .info-tooltip:focus-within .tooltip-panel {
+      visibility: visible;
+      opacity: 1;
+    }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+
+    .live-dot {
+      animation: pulse-dot 2s infinite ease-in-out;
+    }
+  </style>
+</head>
+<body class="telemetry-grid-bg min-h-screen antialiased selection:bg-sky-500/30 selection:text-sky-200">
+  <!-- Toast / Status Banner Container (Non-blocking replacement for alert) -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- Top Navigation & Telemetry Header -->
+  <header class="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/85 backdrop-blur-md">
+    <div class="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-3.5">
+      <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
+        <!-- Brand & Pipeline Info -->
+        <div class="flex items-start sm:items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500/20 to-emerald-500/20 border border-sky-400/30 flex items-center justify-center shrink-0 shadow-inner">
+            <svg class="w-5 h-5 text-sky-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+            </svg>
+          </div>
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white">
+                CI Test Health & Telemetry Dashboard
+              </h1>
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 live-dot"></span>
+                Pipeline Window: Oct 30 – Dec 3, 2026
+              </span>
+            </div>
+            <p class="text-xs sm:text-sm text-slate-400 mt-0.5">
+              Continuous Integration quality observability, anomaly detection, and release readiness across 35 daily execution cycles
+            </p>
+          </div>
+        </div>
+
+        <!-- Dataset Controls & Export Actions -->
+        <div class="flex flex-wrap items-center gap-2 sm:gap-2.5">
+          <button
+            id="btnResimulate"
+            type="button"
+            class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition cursor-pointer"
+            title="Generate a fresh randomized 35-day simulation with injected anomalies"
+          >
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            Re-Simulate Runs
+          </button>
+
+          <button
+            id="btnResetDefault"
+            type="button"
+            class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800/90 hover:bg-slate-700/90 text-slate-200 border border-slate-700 transition cursor-pointer"
+            title="Restore deterministic baseline dataset with canonical anomalies"
+          >
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+            </svg>
+            Reset Baseline
+          </button>
+
+          <button
+            id="btnExportCsv"
+            type="button"
+            class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800/90 hover:bg-slate-700/90 text-slate-200 border border-slate-700 transition cursor-pointer"
+            title="Download currently filtered runs as CSV"
+          >
+            <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+            </svg>
+            CSV
+          </button>
+
+          <button
+            id="btnExportJson"
+            type="button"
+            class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800/90 hover:bg-slate-700/90 text-slate-200 border border-slate-700 transition cursor-pointer"
+            title="Download currently filtered runs as JSON"
+          >
+            <svg class="w-3.5 h-3.5 text-amber-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2" />
+            </svg>
+            JSON
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <!-- Interactive Filter Bar -->
+    <section aria-label="Telemetry Filters" class="glass-card p-4 sm:p-5">
+      <div class="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 flex-1">
+          <!-- Time Period Filter -->
+          <div>
+            <label for="filterTimePeriod" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+              Time Period
+            </label>
+            <select
+              id="filterTimePeriod"
+              class="w-full rounded-lg bg-slate-900/95 border border-slate-700/80 text-sm text-slate-100 px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-400 transition"
+            >
+              <option value="7">Last 7 Days (Nov 27 – Dec 3)</option>
+              <option value="14">Last 14 Days (Nov 20 – Dec 3)</option>
+              <option value="30" selected>Last 30 Days (Nov 4 – Dec 3)</option>
+              <option value="35">All Window (35 Days: Oct 30 – Dec 3)</option>
+            </select>
+          </div>
+
+          <!-- Test Suite Filter -->
+          <div>
+            <label for="filterTestSuite" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+              Test Suite
+            </label>
+            <select
+              id="filterTestSuite"
+              class="w-full rounded-lg bg-slate-900/95 border border-slate-700/80 text-sm text-slate-100 px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-400 transition"
+            >
+              <option value="ALL" selected>All Test Suites (4 Services)</option>
+              <option value="core-auth-service">core-auth-service</option>
+              <option value="checkout-payments">checkout-payments</option>
+              <option value="search-indexer">search-indexer</option>
+              <option value="notification-worker">notification-worker</option>
+            </select>
+          </div>
+
+          <!-- Test Type Filter -->
+          <div>
+            <label for="filterTestType" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+              Test Type
+            </label>
+            <select
+              id="filterTestType"
+              class="w-full rounded-lg bg-slate-900/95 border border-slate-700/80 text-sm text-slate-100 px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-400 transition"
+            >
+              <option value="ALL" selected>All Test Types</option>
+              <option value="Unit">Unit Tests</option>
+              <option value="Integration">Integration Tests</option>
+              <option value="System">System / E2E Tests</option>
+            </select>
+          </div>
+
+          <!-- Defect Density Metric Basis -->
+          <div>
+            <label for="filterDefectBasis" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+              Defect Density Formula
+            </label>
+            <select
+              id="filterDefectBasis"
+              class="w-full rounded-lg bg-slate-900/95 border border-slate-700/80 text-sm text-slate-100 px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-400 transition"
+            >
+              <option value="kloc" selected>Defects per KLOC (1,000 LOC)</option>
+              <option value="per100">Defects per 100 Executed Tests</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Active Filter Summary & Reset -->
+        <div class="flex items-center justify-between xl:justify-end gap-3 pt-1 xl:pt-0 border-t xl:border-t-0 border-slate-800/80">
+          <div class="text-xs text-slate-400">
+            Showing <span id="filteredRecordCount" class="font-mono-num font-semibold text-sky-300">0</span> CI run records
+          </div>
+          <button
+            id="btnClearFilters"
+            type="button"
+            class="px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-800 border border-slate-700/80 transition cursor-pointer"
+          >
+            Reset Filters
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Primary KPI Summary Cards -->
+    <section aria-label="Key Performance Indicators" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <!-- KPI 1: Test Pass Rate -->
+      <article class="glass-card p-5 relative">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Test Pass Rate</p>
+            <div class="flex items-baseline gap-2.5 mt-2">
+              <h2 id="kpiPassRate" class="text-3xl font-bold font-mono-num text-white">--%</h2>
+              <span id="kpiPassRateDelta" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono-num font-medium bg-slate-800 text-slate-300">
+                --
+              </span>
+            </div>
+          </div>
+          <div class="info-tooltip" tabindex="0">
+            <span class="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 cursor-help">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </span>
+            <div class="tooltip-panel">
+              <strong class="text-emerald-300 block mb-0.5">Pass Rate Calculation</strong>
+              <code>Passed ÷ (Tests Run − Skipped)</code>. Excludes intentionally skipped tests so flaky/quarantined skips don't mask regressions. Delta compares against the prior equivalent period.
+            </div>
+          </div>
+        </div>
+        <p id="kpiPassRateSub" class="text-xs text-slate-400 mt-3">
+          -- passed out of -- active tests
+        </p>
+      </article>
+
+      <!-- KPI 2: Defect Density -->
+      <article class="glass-card p-5 relative">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Defect Density</p>
+            <div class="flex items-baseline gap-2.5 mt-2">
+              <h2 id="kpiDefectDensity" class="text-3xl font-bold font-mono-num text-white">--</h2>
+              <span id="kpiDefectDelta" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono-num font-medium bg-slate-800 text-slate-300">
+                --
+              </span>
+            </div>
+          </div>
+          <div class="info-tooltip" tabindex="0">
+            <span class="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400 cursor-help">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+            </span>
+            <div class="tooltip-panel">
+              <strong class="text-rose-300 block mb-0.5">Defect Density Formula</strong>
+              Toggle between <code>Defects ÷ Avg KLOC</code> (defects per 1,000 lines of code) or <code>(Defects ÷ Tests Run) × 100</code>. Lower values indicate cleaner builds.
+            </div>
+          </div>
+        </div>
+        <p id="kpiDefectSub" class="text-xs text-slate-400 mt-3">
+          -- total defects logged in window
+        </p>
+      </article>
+
+      <!-- KPI 3: Avg. Execution Time -->
+      <article class="glass-card p-5 relative">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Avg. Execution Time</p>
+            <div class="flex items-baseline gap-2.5 mt-2">
+              <h2 id="kpiExecTime" class="text-3xl font-bold font-mono-num text-white">--s</h2>
+              <span id="kpiExecDelta" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono-num font-medium bg-slate-800 text-slate-300">
+                --
+              </span>
+            </div>
+          </div>
+          <div class="info-tooltip" tabindex="0">
+            <span class="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 cursor-help">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </span>
+            <div class="tooltip-panel">
+              <strong class="text-amber-300 block mb-0.5">CI Execution Duration</strong>
+              Mean wall-clock runtime per CI run in seconds. Spikes often point to unoptimized test fixtures, network bottlenecks, or parallel runner contention.
+            </div>
+          </div>
+        </div>
+        <p id="kpiExecSub" class="text-xs text-slate-400 mt-3">
+          Total cumulative runtime: --
+        </p>
+      </article>
+
+      <!-- KPI 4: Code Coverage -->
+      <article class="glass-card p-5 relative">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Code Coverage</p>
+            <div class="flex items-baseline gap-2.5 mt-2">
+              <h2 id="kpiCoverage" class="text-3xl font-bold font-mono-num text-white">--%</h2>
+              <span id="kpiCoverageDelta" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono-num font-medium bg-slate-800 text-slate-300">
+                --
+              </span>
+            </div>
+          </div>
+          <div class="info-tooltip" tabindex="0">
+            <span class="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 cursor-help">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
+              </svg>
+            </span>
+            <div class="tooltip-panel">
+              <strong class="text-sky-300 block mb-0.5">Statement / Branch Coverage</strong>
+              Average code coverage percentage across matching CI runs, alongside the latest daily snapshot.
+            </div>
+          </div>
+        </div>
+        <p id="kpiCoverageSub" class="text-xs text-slate-400 mt-3">
+          Latest run coverage: --%
+        </p>
+      </article>
+    </section>
+
+    <!-- Quick Execution Volume Strip (Total Run, Passed, Failed, Skipped, Defects) -->
+    <section aria-label="Execution Volume Breakdown" class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      <div class="glass-card px-4 py-3 flex items-center justify-between">
+        <div>
+          <span class="text-[11px] uppercase tracking-wider text-slate-400 block">Tests Run</span>
+          <span id="statTotalRun" class="text-lg font-bold font-mono-num text-white">0</span>
+        </div>
+        <span class="text-xs font-mono-num text-sky-400 bg-sky-500/10 px-2 py-0.5 rounded">RUN</span>
+      </div>
+
+      <div class="glass-card px-4 py-3 flex items-center justify-between">
+        <div>
+          <span class="text-[11px] uppercase tracking-wider text-slate-400 block">Passed</span>
+          <span id="statTotalPassed" class="text-lg font-bold font-mono-num text-emerald-400">0</span>
+        </div>
+        <span class="text-xs font-mono-num text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded">PASS</span>
+      </div>
+
+      <div class="glass-card px-4 py-3 flex items-center justify-between">
+        <div>
+          <span class="text-[11px] uppercase tracking-wider text-slate-400 block">Failed</span>
+          <span id="statTotalFailed" class="text-lg font-bold font-mono-num text-rose-400">0</span>
+        </div>
+        <span class="text-xs font-mono-num text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded">FAIL</span>
+      </div>
+
+      <div class="glass-card px-4 py-3 flex items-center justify-between">
+        <div>
+          <span class="text-[11px] uppercase tracking-wider text-slate-400 block">Skipped</span>
+          <span id="statTotalSkipped" class="text-lg font-bold font-mono-num text-amber-300">0</span>
+        </div>
+        <span class="text-xs font-mono-num text-amber-300 bg-amber-500/10 px-2 py-0.5 rounded">SKIP</span>
+      </div>
+
+      <div class="glass-card px-4 py-3 flex items-center justify-between col-span-2 sm:col-span-1">
+        <div>
+          <span class="text-[11px] uppercase tracking-wider text-slate-400 block">Defects Found</span>
+          <span id="statTotalDefects" class="text-lg font-bold font-mono-num text-violet-300">0</span>
+        </div>
+        <span class="text-xs font-mono-num text-violet-300 bg-violet-500/10 px-2 py-0.5 rounded">BUGS</span>
+      </div>
+    </section>
+
+    <!-- Automated Summary & Anomaly Insights Panel -->
+    <section aria-label="Automated Summary and Anomaly Insights" class="glass-card p-5 sm:p-6">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-800/90">
+        <div>
+          <div class="flex items-center gap-2">
+            <h2 class="text-base sm:text-lg font-semibold text-white">
+              Automated Health Summary & Anomaly Detector
+            </h2>
+            <span id="anomalyCountBadge" class="px-2.5 py-0.5 rounded-full text-xs font-mono-num font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              0 Anomalies Detected
+            </span>
+          </div>
+          <p class="text-xs sm:text-sm text-slate-400 mt-0.5">
+            Statistical z-score & baseline deviation analysis across pass rate, defect density, and execution runtime
+          </p>
+        </div>
+
+        <!-- Release Readiness Verdict Pill -->
+        <div id="releaseVerdictBox" class="flex items-center gap-3 px-4 py-2.5 rounded-xl border bg-slate-900/90 border-slate-700">
+          <span id="releaseVerdictDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
+          <div>
+            <div class="text-[10px] uppercase tracking-widest text-slate-400 font-semibold">Release Readiness Verdict</div>
+            <div id="releaseVerdictText" class="text-sm font-bold text-amber-300">Evaluating...</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-4">
+        <!-- Detected Anomalies List -->
+        <div class="lg:col-span-7 space-y-2.5">
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+            <span>Flagged Anomalies & Regressions</span>
+            <span class="text-[11px] font-normal text-slate-500">Highlighted on trend charts</span>
+          </h3>
+          <div id="anomalyList" class="space-y-2 max-h-64 overflow-y-auto pr-1">
+            <!-- Populated dynamically via JS -->
+          </div>
+        </div>
+
+        <!-- Executive Insights & Actionable QA/DevOps Recommendations -->
+        <div class="lg:col-span-5 bg-slate-950/60 border border-slate-800/90 rounded-xl p-4 flex flex-col justify-between space-y-4">
+          <div>
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-sky-400 mb-2">
+              Quality & Release Recommendations
+            </h3>
+            <p id="executiveNarrative" class="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              Analyzing filtered telemetry...
+            </p>
+          </div>
+          <ul id="recommendationList" class="space-y-2 text-xs text-slate-300 border-t border-slate-800/80 pt-3">
+            <!-- Populated dynamically via JS -->
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Primary Visualizations Grid (2x2 Responsive Layout) -->
+    <section aria-label="Telemetry Visualizations" class="grid grid-cols-1 xl:grid-cols-2 gap-5">
+      <!-- Chart 1: Test Pass Rate & Code Coverage Trend -->
+      <div class="glass-card p-5 flex flex-col">
+        <div class="flex flex-wrap items-start justify-between gap-2 mb-3">
+          <div>
+            <h3 class="text-base font-semibold text-white">Test Pass Rate & Code Coverage Trend</h3>
+            <p class="text-xs text-slate-400">Daily pass % (left) & coverage % (right); crimson markers flag pass-rate drops</p>
+          </div>
+          <span class="text-[11px] font-mono-num px-2 py-1 rounded bg-slate-900 text-slate-300 border border-slate-800">
+            LINE / DUAL-AXIS
+          </span>
+        </div>
+        <div class="relative w-full h-72 sm:h-80 flex-1">
+          <canvas id="passCoverageChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Chart 2: Test Execution Time Trend -->
+      <div class="glass-card p-5 flex flex-col">
+        <div class="flex flex-wrap items-start justify-between gap-2 mb-3">
+          <div>
+            <h3 class="text-base font-semibold text-white">Test Execution Time Trend</h3>
+            <p class="text-xs text-slate-400">Daily CI runtime in seconds with rolling baseline & duration surge alerts</p>
+          </div>
+          <span class="text-[11px] font-mono-num px-2 py-1 rounded bg-slate-900 text-slate-300 border border-slate-800">
+            AREA / RUNTIME
+          </span>
+        </div>
+        <div class="relative w-full h-72 sm:h-80 flex-1">
+          <canvas id="executionTimeChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Chart 3: Defect Density & Failures by Test Suite / Type -->
+      <div class="glass-card p-5 flex flex-col">
+        <div class="flex flex-wrap items-start justify-between gap-2 mb-3">
+          <div>
+            <h3 class="text-base font-semibold text-white">Defect Density & Failed Tests by Suite</h3>
+            <p id="suiteChartSubtitle" class="text-xs text-slate-400">Comparing defect density and failed test counts across suites</p>
+          </div>
+          <span class="text-[11px] font-mono-num px-2 py-1 rounded bg-slate-900 text-slate-300 border border-slate-800">
+            BAR / COMPARISON
+          </span>
+        </div>
+        <div class="relative w-full h-72 sm:h-80 flex-1">
+          <canvas id="suiteComparisonChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Chart 4: Test Outcome Distribution -->
+      <div class="glass-card p-5 flex flex-col">
+        <div class="flex flex-wrap items-start justify-between gap-2 mb-3">
+          <div>
+            <h3 class="text-base font-semibold text-white">Test Outcome Distribution</h3>
+            <p class="text-xs text-slate-400">Share of Passed, Failed, and Skipped executions in current selection</p>
+          </div>
+          <span class="text-[11px] font-mono-num px-2 py-1 rounded bg-slate-900 text-slate-300 border border-slate-800">
+            DOUGHNUT / SHARE
+          </span>
+        </div>
+        <div class="relative w-full h-72 sm:h-80 flex-1 flex items-center justify-center">
+          <canvas id="outcomeDistributionChart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Recent CI Run Logs / Breakdown Table -->
+    <section aria-label="CI Run Logs Table" class="glass-card p-5 sm:p-6">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
+        <div>
+          <h2 class="text-base sm:text-lg font-semibold text-white">CI Pipeline Execution Logs</h2>
+          <p class="text-xs sm:text-sm text-slate-400">
+            Detailed run-level telemetry sorted by date & suite; click column headers to sort
+          </p>
+        </div>
+
+        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <!-- Search input -->
+          <div class="relative">
+            <input
+              id="tableSearchInput"
+              type="text"
+              placeholder="Search date, suite, type, status..."
+              class="w-full sm:w-64 rounded-lg bg-slate-900/95 border border-slate-700/80 text-sm text-slate-100 placeholder-slate-500 pl-9 pr-3 py-2 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-400 transition"
+            />
+            <svg class="w-4 h-4 text-slate-500 absolute left-3 top-2.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+          </div>
+
+          <!-- Status filter -->
+          <select
+            id="tableStatusFilter"
+            class="rounded-lg bg-slate-900/95 border border-slate-700/80 text-sm text-slate-100 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-400 transition"
+          >
+            <option value="ALL">All Statuses</option>
+            <option value="HEALTHY">Healthy</option>
+            <option value="WARNING">Warning / Anomaly</option>
+            <option value="CRITICAL">Critical Fail</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto rounded-xl border border-slate-800/90">
+        <table class="w-full text-left border-collapse min-w-[920px]">
+          <thead>
+            <tr class="bg-slate-900/95 border-b border-slate-800 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <th class="py-3 px-3.5 cursor-pointer hover:text-sky-300 select-none" data-sort="date">
+                Date <span class="sort-indicator ml-1 text-sky-400">↓</span>
+              </th>
+              <th class="py-3 px-3.5 cursor-pointer hover:text-sky-300 select-none" data-sort="testSuite">
+                Test Suite <span class="sort-indicator ml-1 text-slate-600">↕</span>
+              </th>
+              <th class="py-3 px-3.5 cursor-pointer hover:text-sky-300 select-none" data-sort="testType">
+                Type <span class="sort-indicator ml-1 text-slate-600">↕</span>
+              </th>
+              <th class="py-3 px-3.5 text-right cursor-pointer hover:text-sky-300 select-none" data-sort="testsRun">
+                Run <span class="sort-indicator ml-1 text-slate-600">↕</span>
+              </th>
+              <th class="py-3 px-3.5 text-right cursor-pointer hover:text-sky-300 select-none" data-sort="passed">
+                Passed <span class="sort-indicator ml-1 text-slate-600">↕</span>
+              </th>
+              <th class="py-3 px-3.5 text-right cursor-pointer hover:text-sky-300 select-none" data-sort="failed">
+                Failed <span class="sort-indicator ml-1 text-slate-600">↕</span>
+              </th>
+              <th class="py-3 px-3.5 text-right cursor-pointer hover:text-sky-300 select-none" data-sort="skipped">
+                Skipped <span class="sort-indicator ml-1 text-slate-600">↕</span>
+              </th>
+              <th class="py-3 px-3.5 text-right cursor-pointer hover:text-sky-300 select-none" data-sort="passRate">
+                Pass % <span class="sort-indicator ml-1 text-slate-600">↕</span>
+              </th>
+              <th class="py-3 px-3.5 text-right cursor-pointer hover:text-sky-300 select-none" data-sort="defectsFound">
+                Defects <span class="sort-indicator ml-1 text-slate-600">↕</span>
+              </th>
+              <th class="py-3 px-3.5 text-right cursor-pointer hover:text-sky-300 select-none" data-sort="executionTimeSec">
+                Duration <span class="sort-indicator ml-1 text-slate-600">↕</span>
+              </th>
+              <th class="py-3 px-3.5 text-right cursor-pointer hover:text-sky-300 select-none" data-sort="codeCoveragePct">
+                Coverage <span class="sort-indicator ml-1 text-slate-600">↕</span>
+              </th>
+              <th class="py-3 px-3.5 text-center">Status</th>
+            </tr>
+          </thead>
+          <tbody id="runsTableBody" class="divide-y divide-slate-800/70 text-xs sm:text-[13px] bg-slate-950/40">
+            <!-- Populated dynamically via JS -->
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Table Pagination / Footer -->
+      <div class="flex flex-col sm:flex-row items-center justify-between gap-3 mt-4 text-xs text-slate-400">
+        <div id="tablePaginationInfo">Showing 0–0 of 0 runs</div>
+        <div class="flex items-center gap-2">
+          <button
+            id="btnPrevPage"
+            type="button"
+            class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+          >
+            Previous
+          </button>
+          <span id="tablePageIndicator" class="font-mono-num px-2 text-slate-300">Page 1 of 1</span>
+          <button
+            id="btnNextPage"
+            type="button"
+            class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+          >
+            Next
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 mt-4 border-t border-slate-800/70 text-xs text-slate-500 flex flex-col sm:flex-row items-center justify-between gap-2">
+    <span>CI Test Health Telemetry • Simulated 35-day pipeline dataset ending Dec 3, 2026</span>
+    <span>Pass Rate = Passed / (Run − Skipped) • Anomaly Detection = Rolling Z-Score & Baseline Shift</span>
+  </footer>
+
+  <script>
+    /**
+     * =========================================================================
+     * CI TEST HEALTH METRICS DASHBOARD APPLICATION
+     * Self-contained simulation, statistical anomaly detection, Chart.js views,
+     * interactive filtering, sorting, and CSV/JSON export.
+     * =========================================================================
+     */
+
+    // --- Configuration Constants ---
+    const END_DATE_ISO = '2026-12-03';
+    const TOTAL_DAYS = 35; // Oct 30, 2026 -> Dec 3, 2026
+    const TEST_SUITES = [
+      'core-auth-service',
+      'checkout-payments',
+      'search-indexer',
+      'notification-worker'
+    ];
+    const TEST_TYPES = ['Unit', 'Integration', 'System'];
+
+    // Baseline profiles per suite & test type for realistic telemetry
+    const SUITE_PROFILES = {
+      'core-auth-service': { baseTests: 240, baseExecSec: 42, baseCoverage: 88.5, baseKloc: 14.2 },
+      'checkout-payments': { baseTests: 195, baseExecSec: 58, baseCoverage: 91.2, baseKloc: 18.6 },
+      'search-indexer':    { baseTests: 160, baseExecSec: 74, baseCoverage: 82.0, baseKloc: 21.4 },
+      'notification-worker': { baseTests: 130, baseExecSec: 34, baseCoverage: 85.4, baseKloc: 10.8 }
+    };
+
+    const TYPE_MULTIPLIERS = {
+      'Unit':        { countScale: 1.55, timeScale: 0.45, covOffset: +3.5, defectScale: 0.6 },
+      'Integration': { countScale: 0.85, timeScale: 1.10, covOffset: -1.0, defectScale: 1.1 },
+      'System':      { countScale: 0.42, timeScale: 1.85, covOffset: -4.2, defectScale: 1.5 }
+    };
+
+    // --- Application State ---
+    const state = {
+      dataset: [],
+      seed: 20261203,
+      isRandomized: false,
+      filters: {
+        timePeriod: 30,
+        testSuite: 'ALL',
+        testType: 'ALL',
+        defectBasis: 'kloc', // 'kloc' | 'per100'
+        search: '',
+        status: 'ALL'
+      },
+      sort: {
+        key: 'date',
+        direction: 'desc' // 'asc' | 'desc'
+      },
+      pagination: {
+        page: 1,
+        pageSize: 12
+      },
+      charts: {
+        passCoverage: null,
+        executionTime: null,
+        suiteComparison: null,
+        outcomeDistribution: null
+      }
+    };
+
+    // --- Seeded PRNG (Mulberry32) for deterministic baseline + optional randomization ---
+    function createRng(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function randRange(rng, min, max) {
+      return min + rng() * (max - min);
+    }
+
+    function randInt(rng, min, max) {
+      return Math.floor(randRange(rng, min, max + 1));
+    }
+
+    function clamp(val, min, max) {
+      return Math.min(max, Math.max(min, val));
+    }
+
+    // --- Date Utilities anchored to Dec 3, 2026 ---
+    function generateDatesEndingOn(endDateIso, numDays) {
+      const [y, m, d] = endDateIso.split('-').map(Number);
+      const endUtc = Date.UTC(y, m - 1, d);
+      const dates = [];
+      for (let i = numDays - 1; i >= 0; i--) {
+        const dt = new Date(endUtc - i * 86400000);
+        const yyyy = dt.getUTCFullYear();
+        const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+        const dd = String(dt.getUTCDate()).padStart(2, '0');
+        dates.push(`${yyyy}-${mm}-${dd}`);
+      }
+      return dates;
+    }
+
+    function formatShortDate(isoDate) {
+      const [y, m, d] = isoDate.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    }
+
+    // --- Non-blocking Toast Notification Helper ---
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      if (!container) return;
+
+      const palette = {
+        info: 'bg-slate-900/95 border-sky-500/40 text-sky-200',
+        success: 'bg-slate-900/95 border-emerald-500/40 text-emerald-200',
+        warn: 'bg-slate-900/95 border-amber-500/40 text-amber-200'
+      };
+
+      const toast = document.createElement('div');
+      toast.className = `pointer-events-auto px-4 py-2.5 rounded-xl border text-xs font-medium shadow-xl transition-all duration-300 ${palette[type] || palette.info}`;
+      toast.textContent = message;
+      container.appendChild(toast);
+
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(8px)';
+        setTimeout(() => toast.remove(), 300);
+      }, 2800);
+    }
+
+    /**
+     * Generates a realistic 35-day simulated CI pipeline dataset across all suites & test types,
+     * complete with deliberate anomalies (pass-rate drops, defect spikes, execution time surges).
+     */
+    function generateSimulatedDataset(seed, randomizeAnomalies = false) {
+      const rng = createRng(seed);
+      const dates = generateDatesEndingOn(END_DATE_ISO, TOTAL_DAYS);
+      const records = [];
+
+      // Canonical anomaly indices (0..34) for baseline determinism, or randomized on re-simulate
+      const passDropDayA = randomizeAnomalies ? randInt(rng, 8, 29) : 19; // ~Nov 18
+      const passDropDayB = randomizeAnomalies ? randInt(rng, 10, 32) : 28; // ~Nov 27
+      const defectSpikeDay = randomizeAnomalies ? randInt(rng, 12, 31) : 21; // ~Nov 20
+      const timeSurgeDayA = randomizeAnomalies ? randInt(rng, 7, 30) : 15; // ~Nov 14
+      const timeSurgeDayB = randomizeAnomalies ? randInt(rng, 14, 33) : 31; // ~Nov 30
+
+      const targetPassSuiteA = randomizeAnomalies ? TEST_SUITES[randInt(rng, 0, 3)] : 'checkout-payments';
+      const targetPassSuiteB = randomizeAnomalies ? TEST_SUITES[randInt(rng, 0, 3)] : 'core-auth-service';
+      const targetDefectSuite = randomizeAnomalies ? TEST_SUITES[randInt(rng, 0, 3)] : 'checkout-payments';
+      const targetTimeSuiteA = randomizeAnomalies ? TEST_SUITES[randInt(rng, 0, 3)] : 'search-indexer';
+      const targetTimeSuiteB = randomizeAnomalies ? TEST_SUITES[randInt(rng, 0, 3)] : 'notification-worker';
+
+      dates.forEach((date, dayIdx) => {
+        // Gradual upward trend in test suite size & coverage over 35 days
+        const growthFactor = 1 + (dayIdx / TOTAL_DAYS) * 0.12;
+        const coverageDrift = (dayIdx / TOTAL_DAYS) * 2.2;
+
+        TEST_SUITES.forEach((suite) => {
+          const sProf = SUITE_PROFILES[suite];
+          // Gradual codebase KLOC growth
+          const currentKloc = Number((sProf.baseKloc * (1 + (dayIdx / TOTAL_DAYS) * 0.08) + randRange(rng, -0.15, 0.15)).toFixed(2));
+
+          TEST_TYPES.forEach((testType) => {
+            const tMult = TYPE_MULTIPLIERS[testType];
+
+            // Base test volume
+            const rawTestsRun = sProf.baseTests * tMult.countScale * growthFactor * randRange(rng, 0.94, 1.06);
+            const testsRun = Math.max(25, Math.round(rawTestsRun));
+
+            // Skipped tests (typically 1% - 4.5%)
+            const skipRate = randRange(rng, 0.01, testType === 'System' ? 0.05 : 0.03);
+            const skipped = Math.max(0, Math.round(testsRun * skipRate));
+            const activeTests = Math.max(1, testsRun - skipped);
+
+            // Baseline failure rate (typically 1.2% - 4.8%)
+            let failRate = randRange(rng, 0.012, testType === 'System' ? 0.055 : 0.038);
+            let defectsFound = rng() < 0.38 ? randInt(rng, 1, 2) : (testType === 'System' && rng() < 0.3 ? 1 : 0);
+            let executionTimeSec = sProf.baseExecSec * tMult.timeScale * randRange(rng, 0.88, 1.14);
+            let codeCoveragePct = clamp(
+              sProf.baseCoverage + tMult.covOffset + coverageDrift + randRange(rng, -1.1, 1.1),
+              60,
+              98.5
+            );
+
+            let injectedNote = null;
+
+            // --- Deliberate Anomaly 1: Sharp Pass Rate Drop (Suite A on passDropDayA, Integration/System) ---
+            if (dayIdx === passDropDayA && suite === targetPassSuiteA && testType !== 'Unit') {
+              failRate = randRange(rng, 0.13, 0.19);
+              defectsFound += randInt(rng, 3, 5);
+              codeCoveragePct = clamp(codeCoveragePct - 2.4, 55, 96);
+              injectedNote = 'Pass rate drop anomaly';
+            }
+
+            // --- Deliberate Anomaly 2: Second Pass Rate Drop (Suite B on passDropDayB, System/Integration) ---
+            if (dayIdx === passDropDayB && suite === targetPassSuiteB && testType === 'System') {
+              failRate = randRange(rng, 0.14, 0.21);
+              defectsFound += randInt(rng, 2, 4);
+              injectedNote = 'System pass rate dip';
+            }
+
+            // --- Deliberate Anomaly 3: Defect Count Spike (defectSpikeDay) ---
+            if (dayIdx === defectSpikeDay && suite === targetDefectSuite && testType !== 'Unit') {
+              defectsFound += randInt(rng, 5, 8);
+              failRate = Math.max(failRate, randRange(rng, 0.08, 0.12));
+              injectedNote = 'Defect density spike';
+            }
+
+            // --- Deliberate Anomaly 4 & 5: Execution Time Regressions ---
+            if (dayIdx === timeSurgeDayA && suite === targetTimeSuiteA && testType !== 'Unit') {
+              executionTimeSec *= randRange(rng, 1.65, 2.05);
+              injectedNote = injectedNote ? `${injectedNote}; Runtime surge` : 'Execution time surge';
+            }
+            if (dayIdx === timeSurgeDayB && suite === targetTimeSuiteB && testType === 'Integration') {
+              executionTimeSec *= randRange(rng, 1.55, 1.85);
+              injectedNote = injectedNote ? `${injectedNote}; Runtime regression` : 'Execution time regression';
+            }
+
+            const failed = clamp(Math.round(activeTests * failRate), 0, activeTests);
+            const passed = activeTests - failed;
+            const passRate = activeTests > 0 ? Number(((passed / activeTests) * 100).toFixed(2)) : 100;
+
+            records.push({
+              id: `${date}_${suite}_${testType}`,
+              date,
+              dayIndex: dayIdx,
+              testSuite: suite,
+              testType,
+              testsRun,
+              passed,
+              failed,
+              skipped,
+              passRate,
+              defectsFound,
+              executionTimeSec: Number(executionTimeSec.toFixed(1)),
+              codeCoveragePct: Number(codeCoveragePct.toFixed(1)),
+              linesOfCodeK: currentKloc,
+              injectedNote
+            });
+          });
+        });
+      });
+
+      return records;
+    }
+
+    // --- Filtering Logic ---
+    function getFilteredRecords() {
+      const { timePeriod, testSuite, testType } = state.filters;
+      const maxDayIdx = TOTAL_DAYS - 1;
+      const minDayIdx = Math.max(0, maxDayIdx - Number(timePeriod) + 1);
+
+      return state.dataset.filter((row) => {
+        if (row.dayIndex < minDayIdx) return false;
+        if (testSuite !== 'ALL' && row.testSuite !== testSuite) return false;
+        if (testType !== 'ALL' && row.testType !== testType) return false;
+        return true;
+      });
+    }
+
+    // Also compute previous equivalent period for delta badges
+    function getPreviousPeriodRecords() {
+      const period = Number(state.filters.timePeriod);
+      const { testSuite, testType } = state.filters;
+      const maxDayIdx = TOTAL_DAYS - 1;
+      const currentStart = Math.max(0, maxDayIdx - period + 1);
+      const prevEnd = currentStart - 1;
+      const prevStart = Math.max(0, prevEnd - period + 1);
+
+      if (prevEnd < 0) return [];
+
+      return state.dataset.filter((row) => {
+        if (row.dayIndex < prevStart || row.dayIndex > prevEnd) return false;
+        if (testSuite !== 'ALL' && row.testSuite !== testSuite) return false;
+        if (testType !== 'ALL' && row.testType !== testType) return false;
+        return true;
+      });
+    }
+
+    // --- Metric Aggregation Helpers ---
+    function computeMetrics(records) {
+      if (!records || records.length === 0) {
+        return {
+          testsRun: 0,
+          passed: 0,
+          failed: 0,
+          skipped: 0,
+          activeTests: 0,
+          passRate: 0,
+          defectsFound: 0,
+          avgKloc: 0,
+          defectDensityKloc: 0,
+          defectDensityPer100: 0,
+          avgExecTimeSec: 0,
+          totalExecTimeSec: 0,
+          avgCoverage: 0,
+          latestCoverage: 0
+        };
+      }
+
+      let testsRun = 0;
+      let passed = 0;
+      let failed = 0;
+      let skipped = 0;
+      let defectsFound = 0;
+      let totalExecTimeSec = 0;
+      let coverageSum = 0;
+      let klocSum = 0;
+
+      // Track latest date's coverage
+      let latestDate = '';
+      let latestCovSum = 0;
+      let latestCovCount = 0;
+
+      for (const r of records) {
+        testsRun += r.testsRun;
+        passed += r.passed;
+        failed += r.failed;
+        skipped += r.skipped;
+        defectsFound += r.defectsFound;
+        totalExecTimeSec += r.executionTimeSec;
+        coverageSum += r.codeCoveragePct;
+        klocSum += r.linesOfCodeK;
+
+        if (r.date > latestDate) {
+          latestDate = r.date;
+          latestCovSum = r.codeCoveragePct;
+          latestCovCount = 1;
+        } else if (r.date === latestDate) {
+          latestCovSum += r.codeCoveragePct;
+          latestCovCount += 1;
+        }
+      }
+
+      const activeTests = Math.max(0, testsRun - skipped);
+      const passRate = activeTests > 0 ? (passed / activeTests) * 100 : 100;
+      const avgKloc = klocSum / records.length;
+      const defectDensityKloc = avgKloc > 0 ? defectsFound / avgKloc : 0;
+      const defectDensityPer100 = testsRun > 0 ? (defectsFound / testsRun) * 100 : 0;
+      const avgExecTimeSec = totalExecTimeSec / records.length;
+      const avgCoverage = coverageSum / records.length;
+      const latestCoverage = latestCovCount > 0 ? latestCovSum / latestCovCount : avgCoverage;
+
+      return {
+        testsRun,
+        passed,
+        failed,
+        skipped,
+        activeTests,
+        passRate,
+        defectsFound,
+        avgKloc,
+        defectDensityKloc,
+        defectDensityPer100,
+        avgExecTimeSec,
+        totalExecTimeSec,
+        avgCoverage,
+        latestCoverage
+      };
+    }
+
+    // Aggregate records by date for time-series charts
+    function aggregateByDate(records) {
+      const map = new Map();
+
+      for (const r of records) {
+        if (!map.has(r.date)) {
+          map.set(r.date, {
+            date: r.date,
+            testsRun: 0,
+            passed: 0,
+            failed: 0,
+            skipped: 0,
+            defectsFound: 0,
+            execTimeSum: 0,
+            covSum: 0,
+            klocSum: 0,
+            count: 0,
+            suites: new Set(),
+            types: new Set()
+          });
+        }
+        const entry = map.get(r.date);
+        entry.testsRun += r.testsRun;
+        entry.passed += r.passed;
+        entry.failed += r.failed;
+        entry.skipped += r.skipped;
+        entry.defectsFound += r.defectsFound;
+        entry.execTimeSum += r.executionTimeSec;
+        entry.covSum += r.codeCoveragePct;
+        entry.klocSum += r.linesOfCodeK;
+        entry.count += 1;
+        entry.suites.add(r.testSuite);
+        entry.types.add(r.testType);
+      }
+
+      return Array.from(map.values())
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .map((d) => {
+          const active = Math.max(0, d.testsRun - d.skipped);
+          const passRate = active > 0 ? Number(((d.passed / active) * 100).toFixed(2)) : 100;
+          const avgExecSec = Number((d.execTimeSum / d.count).toFixed(1));
+          const avgCov = Number((d.covSum / d.count).toFixed(1));
+          const avgKloc = d.klocSum / d.count;
+          const defectDensityKloc = Number((d.defectsFound / Math.max(0.1, avgKloc)).toFixed(2));
+          const defectDensityPer100 = Number(((d.defectsFound / Math.max(1, d.testsRun)) * 100).toFixed(2));
+
+          return {
+            date: d.date,
+            label: formatShortDate(d.date),
+            testsRun: d.testsRun,
+            passed: d.passed,
+            failed: d.failed,
+            skipped: d.skipped,
+            passRate,
+            defectsFound: d.defectsFound,
+            avgExecSec,
+            avgCov,
+            defectDensityKloc,
+            defectDensityPer100,
+            suiteLabel: d.suites.size === 1 ? Array.from(d.suites)[0] : `${d.suites.size} suites`,
+            typeLabel: d.types.size === 1 ? Array.from(d.types)[0] : 'Mixed types'
+          };
+        });
+    }
+
+    /**
+     * Statistical Anomaly Detection over daily aggregated telemetry:
+     * Uses mean, standard deviation (z-score), and absolute threshold checks to flag:
+     * 1. Sudden drops in Test Pass Rate
+     * 2. Spikes in Defects Found / Defect Density
+     * 3. Execution Time Regressions
+     */
+    function detectAnomalies(dailySeries, rawFilteredRecords) {
+      const anomalies = [];
+      if (!dailySeries || dailySeries.length < 3) {
+        return {
+          anomalies,
+          stats: { meanPass: 0, stdPass: 0, meanExec: 0, stdExec: 0, meanDefects: 0, stdDefects: 0 }
+        };
+      }
+
+      const passRates = dailySeries.map((d) => d.passRate);
+      const execTimes = dailySeries.map((d) => d.avgExecSec);
+      const defects = dailySeries.map((d) => d.defectsFound);
+
+      const calcStats = (arr) => {
+        const mean = arr.reduce((acc, v) => acc + v, 0) / arr.length;
+        const variance = arr.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / arr.length;
+        const std = Math.sqrt(variance) || 0.001;
+        return { mean, std };
+      };
+
+      const passStats = calcStats(passRates);
+      const execStats = calcStats(execTimes);
+      const defectStats = calcStats(defects);
+
+      dailySeries.forEach((day, idx) => {
+        const prevDay = idx > 0 ? dailySeries[idx - 1] : null;
+        const dropFromPrev = prevDay ? prevDay.passRate - day.passRate : 0;
+        const passZ = (passStats.mean - day.passRate) / passStats.std;
+
+        // Find primary offending suite/type on this date if available
+        const dayRows = rawFilteredRecords.filter((r) => r.date === day.date);
+        const worstRow = dayRows.reduce((best, r) => (!best || r.passRate < best.passRate ? r : best), null);
+        const contextTag = worstRow ? `${worstRow.testSuite} (${worstRow.testType})` : day.suiteLabel;
+
+        // 1. Pass Rate Drop Anomaly
+        if ((passZ >= 1.5 && day.passRate < passStats.mean - 1.8) || dropFromPrev >= 3.2 || day.passRate < 92.5) {
+          const severity = day.passRate < 91.0 || passZ >= 2.2 ? 'critical' : 'warning';
+          anomalies.push({
+            id: `pass_${day.date}_${idx}`,
+            type: 'PASS_DROP',
+            severity,
+            date: day.date,
+            label: formatShortDate(day.date),
+            context: contextTag,
+            metricValue: `${day.passRate.toFixed(1)}%`,
+            baselineValue: `${passStats.mean.toFixed(1)}%`,
+            title: `Pass rate dropped to ${day.passRate.toFixed(1)}% on ${formatShortDate(day.date)}`,
+            detail: `${contextTag} — ${day.failed} failed tests (baseline avg ${passStats.mean.toFixed(1)}%).`
+          });
+        }
+
+        // 2. Defect Spike Anomaly
+        const defectZ = (day.defectsFound - defectStats.mean) / defectStats.std;
+        const topDefectRow = dayRows.reduce((best, r) => (!best || r.defectsFound > best.defectsFound ? r : best), null);
+        const defectContext = topDefectRow ? `${topDefectRow.testSuite} (${topDefectRow.testType})` : day.suiteLabel;
+
+        if ((defectZ >= 1.65 && day.defectsFound >= Math.max(4, Math.ceil(defectStats.mean * 1.8))) || day.defectsFound >= 8) {
+          const severity = day.defectsFound >= 9 || defectZ >= 2.3 ? 'critical' : 'warning';
+          anomalies.push({
+            id: `def_${day.date}_${idx}`,
+            type: 'DEFECT_SPIKE',
+            severity,
+            date: day.date,
+            label: formatShortDate(day.date),
+            context: defectContext,
+            metricValue: `${day.defectsFound} bugs`,
+            baselineValue: `${defectStats.mean.toFixed(1)} avg`,
+            title: `Defect spike: ${day.defectsFound} defects logged on ${formatShortDate(day.date)}`,
+            detail: `${defectContext} — density ${day.defectDensityKloc.toFixed(2)} defects/KLOC vs ${defectStats.mean.toFixed(1)} daily avg.`
+          });
+        }
+
+        // 3. Execution Time Surge Anomaly
+        const execZ = (day.avgExecSec - execStats.mean) / execStats.std;
+        const slowestRow = dayRows.reduce((best, r) => (!best || r.executionTimeSec > best.executionTimeSec ? r : best), null);
+        const execContext = slowestRow ? `${slowestRow.testSuite} (${slowestRow.testType})` : day.suiteLabel;
+
+        if ((execZ >= 1.6 && day.avgExecSec > execStats.mean * 1.25) || day.avgExecSec > execStats.mean * 1.45) {
+          const severity = execZ >= 2.2 || day.avgExecSec > execStats.mean * 1.5 ? 'critical' : 'warning';
+          anomalies.push({
+            id: `exec_${day.date}_${idx}`,
+            type: 'TIME_SURGE',
+            severity,
+            date: day.date,
+            label: formatShortDate(day.date),
+            context: execContext,
+            metricValue: `${day.avgExecSec.toFixed(1)}s`,
+            baselineValue: `${execStats.mean.toFixed(1)}s`,
+            title: `Execution time surge: ${day.avgExecSec.toFixed(1)}s avg on ${formatShortDate(day.date)}`,
+            detail: `${execContext} — +${Math.round(((day.avgExecSec - execStats.mean) / execStats.mean) * 100)}% above baseline runtime.`
+          });
+        }
+      });
+
+      // Sort anomalies newest first, critical first
+      anomalies.sort((a, b) => {
+        if (a.severity !== b.severity) return a.severity === 'critical' ? -1 : 1;
+        return b.date.localeCompare(a.date);
+      });
+
+      return {
+        anomalies,
+        stats: {
+          meanPass: passStats.mean,
+          stdPass: passStats.std,
+          meanExec: execStats.mean,
+          stdExec: execStats.std,
+          meanDefects: defectStats.mean,
+          stdDefects: defectStats.std
+        }
+      };
+    }
+
+    // --- UI Rendering: KPI Cards & Volume Strip ---
+    function renderKpis(curr, prev) {
+      const formatDeltaBadge = (el, diff, unit = '', invertGood = false) => {
+        if (!prev || prev.testsRun === 0) {
+          el.textContent = 'No prior baseline';
+          el.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono-num font-medium bg-slate-800 text-slate-400';
+          return;
+        }
+        const absVal = Math.abs(diff).toFixed(diff % 1 === 0 ? 0 : 1);
+        if (Math.abs(diff) < 0.05) {
+          el.textContent = `0.0${unit} vs prev`;
+          el.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono-num font-medium bg-slate-800 text-slate-300';
+          return;
+        }
+        const isIncrease = diff > 0;
+        const isPositiveOutcome = invertGood ? !isIncrease : isIncrease;
+        const arrow = isIncrease ? '↑' : '↓';
+        el.textContent = `${arrow} ${absVal}${unit}`;
+        el.className = isPositiveOutcome
+          ? 'inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono-num font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
+          : 'inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono-num font-medium bg-rose-500/15 text-rose-300 border border-rose-500/25';
+      };
+
+      // 1. Pass Rate
+      document.getElementById('kpiPassRate').textContent = `${curr.passRate.toFixed(1)}%`;
+      document.getElementById('kpiPassRateSub').textContent =
+        `${curr.passed.toLocaleString()} passed of ${curr.activeTests.toLocaleString()} active tests (${curr.skipped.toLocaleString()} skipped)`;
+      formatDeltaBadge(document.getElementById('kpiPassRateDelta'), curr.passRate - prev.passRate, '%', false);
+
+      // 2. Defect Density
+      const useKloc = state.filters.defectBasis === 'kloc';
+      const densityVal = useKloc ? curr.defectDensityKloc : curr.defectDensityPer100;
+      const prevDensityVal = useKloc ? prev.defectDensityKloc : prev.defectDensityPer100;
+      const suffix = useKloc ? ' / KLOC' : ' / 100t';
+
+      document.getElementById('kpiDefectDensity').textContent = `${densityVal.toFixed(2)}${suffix}`;
+      document.getElementById('kpiDefectSub').textContent = useKloc
+        ? `${curr.defectsFound.toLocaleString()} defects across ${curr.avgKloc.toFixed(1)} avg KLOC`
+        : `${curr.defectsFound.toLocaleString()} defects across ${curr.testsRun.toLocaleString()} total tests`;
+      formatDeltaBadge(document.getElementById('kpiDefectDelta'), densityVal - prevDensityVal, '', true);
+
+      // 3. Avg Execution Time
+      document.getElementById('kpiExecTime').textContent = `${curr.avgExecTimeSec.toFixed(1)}s`;
+      const totalMins = (curr.totalExecTimeSec / 60).toFixed(1);
+      document.getElementById('kpiExecSub').textContent =
+        `Total cumulative runtime: ${totalMins} min (${Math.round(curr.totalExecTimeSec).toLocaleString()}s)`;
+      formatDeltaBadge(document.getElementById('kpiExecDelta'), curr.avgExecTimeSec - prev.avgExecTimeSec, 's', true);
+
+      // 4. Code Coverage
+      document.getElementById('kpiCoverage').textContent = `${curr.avgCoverage.toFixed(1)}%`;
+      document.getElementById('kpiCoverageSub').textContent =
+        `Latest day coverage snapshot: ${curr.latestCoverage.toFixed(1)}%`;
+      formatDeltaBadge(document.getElementById('kpiCoverageDelta'), curr.avgCoverage - prev.avgCoverage, '%', false);
+
+      // Quick volume strip
+      document.getElementById('statTotalRun').textContent = curr.testsRun.toLocaleString();
+      document.getElementById('statTotalPassed').textContent = curr.passed.toLocaleString();
+      document.getElementById('statTotalFailed').textContent = curr.failed.toLocaleString();
+      document.getElementById('statTotalSkipped').textContent = curr.skipped.toLocaleString();
+      document.getElementById('statTotalDefects').textContent = curr.defectsFound.toLocaleString();
+      document.getElementById('filteredRecordCount').textContent = String(getFilteredRecords().length);
+    }
+
+    // --- UI Rendering: Automated Summary & Release Readiness Verdict ---
+    function renderSummaryAndAnomalies(currMetrics, anomalyResult) {
+      const { anomalies } = anomalyResult;
+      const badge = document.getElementById('anomalyCountBadge');
+      const listEl = document.getElementById('anomalyList');
+      const verdictBox = document.getElementById('releaseVerdictBox');
+      const verdictDot = document.getElementById('releaseVerdictDot');
+      const verdictText = document.getElementById('releaseVerdictText');
+      const narrativeEl = document.getElementById('executiveNarrative');
+      const recListEl = document.getElementById('recommendationList');
+
+      const criticalCount = anomalies.filter((a) => a.severity === 'critical').length;
+      const totalAnomalies = anomalies.length;
+
+      badge.textContent = `${totalAnomalies} ${totalAnomalies === 1 ? 'Anomaly' : 'Anomalies'} Detected`;
+      if (criticalCount > 0) {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-xs font-mono-num font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30';
+      } else if (totalAnomalies > 0) {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-xs font-mono-num font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30';
+      } else {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-xs font-mono-num font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+      }
+
+      // Release readiness verdict logic
+      if (criticalCount >= 2 || currMetrics.passRate < 94.0) {
+        verdictBox.className = 'flex items-center gap-3 px-4 py-2.5 rounded-xl border bg-rose-950/50 border-rose-500/40';
+        verdictDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-400 live-dot shrink-0';
+        verdictText.className = 'text-sm font-bold text-rose-300';
+        verdictText.textContent = 'HOLD RELEASE — Critical Regressions';
+      } else if (totalAnomalies > 0 || currMetrics.passRate < 97.0) {
+        verdictBox.className = 'flex items-center gap-3 px-4 py-2.5 rounded-xl border bg-amber-950/40 border-amber-500/40';
+        verdictDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 live-dot shrink-0';
+        verdictText.className = 'text-sm font-bold text-amber-300';
+        verdictText.textContent = 'CAUTION — Investigate Flagged Anomalies';
+      } else {
+        verdictBox.className = 'flex items-center gap-3 px-4 py-2.5 rounded-xl border bg-emerald-950/40 border-emerald-500/40';
+        verdictDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0';
+        verdictText.className = 'text-sm font-bold text-emerald-300';
+        verdictText.textContent = 'READY FOR RELEASE — CI Health Nominal';
+      }
+
+      // Render anomaly cards
+      listEl.innerHTML = '';
+      if (anomalies.length === 0) {
+        listEl.innerHTML = `
+          <div class="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-200 flex items-center gap-2.5">
+            <svg class="w-4 h-4 text-emerald-400 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+            </svg>
+            <span>No statistical pass-rate drops, defect spikes, or runtime regressions detected in this filtered slice.</span>
+          </div>
+        `;
+      } else {
+        anomalies.slice(0, 8).forEach((item) => {
+          const isCrit = item.severity === 'critical';
+          const cardClass = isCrit
+            ? 'bg-rose-950/35 border-rose-500/35 hover:border-rose-400/60'
+            : 'bg-amber-950/25 border-amber-500/30 hover:border-amber-400/50';
+          const pillClass = isCrit
+            ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+            : 'bg-amber-500/20 text-amber-300 border-amber-500/30';
+
+          const div = document.createElement('div');
+          div.className = `p-3 rounded-xl border transition ${cardClass}`;
+          div.innerHTML = `
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="px-2 py-0.5 rounded text-[10px] font-mono-num font-semibold uppercase border ${pillClass}">
+                  ${isCrit ? 'CRITICAL' : 'WARNING'}
+                </span>
+                <span class="text-xs sm:text-[13px] font-semibold text-white">${item.title}</span>
+              </div>
+              <span class="text-xs font-mono-num font-semibold text-slate-200 shrink-0">${item.metricValue}</span>
+            </div>
+            <p class="text-xs text-slate-400 mt-1">${item.detail}</p>
+          `;
+          listEl.appendChild(div);
+        });
+      }
+
+      // Narrative & recommendations
+      const passDrops = anomalies.filter((a) => a.type === 'PASS_DROP');
+      const defectSpikes = anomalies.filter((a) => a.type === 'DEFECT_SPIKE');
+      const timeSurges = anomalies.filter((a) => a.type === 'TIME_SURGE');
+
+      narrativeEl.textContent =
+        `Across the selected view, test pass rate sits at ${currMetrics.passRate.toFixed(1)}% with ` +
+        `${currMetrics.defectDensityKloc.toFixed(2)} defects/KLOC, ${currMetrics.avgExecTimeSec.toFixed(1)}s average runtime, ` +
+        `and ${currMetrics.avgCoverage.toFixed(1)}% code coverage.`;
+
+      const recs = [];
+      if (passDrops.length > 0) {
+        recs.push(`Triage failed assertions and flaky tests on ${passDrops[0].context} around ${passDrops[0].label} before cutting release tags.`);
+      }
+      if (defectSpikes.length > 0) {
+        recs.push(`Review recent PRs & defect root causes in ${defectSpikes[0].context} (${defectSpikes[0].label} spike) and add regression unit coverage.`);
+      }
+      if (timeSurges.length > 0) {
+        recs.push(`Profile slow test fixtures or parallel shard balance on ${timeSurges[0].context} to recover CI feedback speed.`);
+      }
+      if (currMetrics.avgCoverage < 85) {
+        recs.push(`Code coverage (${currMetrics.avgCoverage.toFixed(1)}%) is below the 85% quality bar; enforce coverage diff checks on pull requests.`);
+      }
+      if (recs.length === 0) {
+        recs.push('All suites remain within normal statistical bounds; maintain nightly E2E & coverage gates for release sign-off.');
+        recs.push('Keep monitoring skipped test counts so quarantined tests do not accumulate silently.');
+      }
+
+      recListEl.innerHTML = recs
+        .slice(0, 3)
+        .map(
+          (r) => `
+          <li class="flex items-start gap-2">
+            <span class="text-sky-400 font-bold mt-0.5">›</span>
+            <span>${r}</span>
+          </li>
+        `
+        )
+        .join('');
+    }
+
+    // --- Chart.js Visualizations ---
+    function getCommonChartOptions(yLeftTitle = '', yRightTitle = '') {
+      return {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: {
+          mode: 'index',
+          intersect: false
+        },
+        plugins: {
+          legend: {
+            labels: {
+              color: '#cbd5e1',
+              font: { family: 'Inter, sans-serif', size: 11 },
+              usePointStyle: true,
+              boxWidth: 8
+            }
+          },
+          tooltip: {
+            backgroundColor: '#020617',
+            titleColor: '#f8fafc',
+            bodyColor: '#cbd5e1',
+            borderColor: '#334155',
+            borderWidth: 1,
+            padding: 10,
+            titleFont: { family: 'Inter, sans-serif', size: 12, weight: '600' },
+            bodyFont: { family: 'JetBrains Mono, monospace', size: 11 }
+          }
+        },
+        scales: {
+          x: {
+            grid: { color: 'rgba(30, 41, 59, 0.45)' },
+            ticks: {
+              color: '#94a3b8',
+              font: { family: 'JetBrains Mono, monospace', size: 10 },
+              maxRotation: 0,
+              autoSkip: true,
+              maxTicksLimit: 10
+            }
+          },
+          y: {
+            title: yLeftTitle
+              ? { display: true, text: yLeftTitle, color: '#94a3b8', font: { size: 11 } }
+              : { display: false },
+            grid: { color: 'rgba(30, 41, 59, 0.55)' },
+            ticks: {
+              color: '#94a3b8',
+              font: { family: 'JetBrains Mono, monospace', size: 10 }
+            }
+          },
+          ...(yRightTitle
+            ? {
+                y1: {
+                  position: 'right',
+                  title: { display: true, text: yRightTitle, color: '#94a3b8', font: { size: 11 } },
+                  grid: { drawOnChartArea: false },
+                  ticks: {
+                    color: '#94a3b8',
+                    font: { family: 'JetBrains Mono, monospace', size: 10 }
+                  }
+                }
+              }
+            : {})
+        }
+      };
+    }
+
+    function renderCharts(filteredRecords, dailySeries, anomalyResult) {
+      const labels = dailySeries.map((d) => d.label);
+      const passRates = dailySeries.map((d) => d.passRate);
+      const coverages = dailySeries.map((d) => d.avgCov);
+      const execTimes = dailySeries.map((d) => d.avgExecSec);
+
+      const passAnomalyDates = new Set(
+        anomalyResult.anomalies.filter((a) => a.type === 'PASS_DROP').map((a) => a.date)
+      );
+      const timeAnomalyDates = new Set(
+        anomalyResult.anomalies.filter((a) => a.type === 'TIME_SURGE').map((a) => a.date)
+      );
+
+      // 1. Pass Rate & Code Coverage Line Chart
+      const pointRadii = dailySeries.map((d) => (passAnomalyDates.has(d.date) ? 6.5 : 2.5));
+      const pointColors = dailySeries.map((d) => (passAnomalyDates.has(d.date) ? '#f43f5e' : '#10b981'));
+
+      if (state.charts.passCoverage) state.charts.passCoverage.destroy();
+      const ctx1 = document.getElementById('passCoverageChart').getContext('2d');
+      state.charts.passCoverage = new Chart(ctx1, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [
+            {
+              label: 'Test Pass Rate (%)',
+              data: passRates,
+              yAxisID: 'y',
+              borderColor: '#10b981',
+              backgroundColor: 'rgba(16, 185, 129, 0.12)',
+              borderWidth: 2.2,
+              tension: 0.28,
+              pointRadius: pointRadii,
+              pointHoverRadius: 7.5,
+              pointBackgroundColor: pointColors,
+              pointBorderColor: '#0f172a',
+              pointBorderWidth: 1.5
+            },
+            {
+              label: 'Code Coverage (%)',
+              data: coverages,
+              yAxisID: 'y1',
+              borderColor: '#38bdf8',
+              backgroundColor: 'rgba(56, 189, 248, 0.08)',
+              borderWidth: 2,
+              borderDash: [5, 4],
+              tension: 0.28,
+              pointRadius: 2,
+              pointHoverRadius: 5,
+              pointBackgroundColor: '#38bdf8'
+            }
+          ]
+        },
+        options: {
+          ...getCommonChartOptions('Pass Rate (%)', 'Coverage (%)'),
+          scales: {
+            ...getCommonChartOptions('Pass Rate (%)', 'Coverage (%)').scales,
+            y: {
+              ...getCommonChartOptions('Pass Rate (%)', 'Coverage (%)').scales.y,
+              suggestedMin: 82,
+              suggestedMax: 100
+            },
+            y1: {
+              ...getCommonChartOptions('Pass Rate (%)', 'Coverage (%)').scales.y1,
+              suggestedMin: 70,
+              suggestedMax: 100
+            }
+          }
+        }
+      });
+
+      // 2. Execution Time Area/Line Chart
+      const meanExec = anomalyResult.stats.meanExec || 0;
+      const baselineSeries = dailySeries.map(() => Number(meanExec.toFixed(1)));
+      const timePointRadii = dailySeries.map((d) => (timeAnomalyDates.has(d.date) ? 6.5 : 2.5));
+      const timePointColors = dailySeries.map((d) => (timeAnomalyDates.has(d.date) ? '#f59e0b' : '#a78bfa'));
+
+      if (state.charts.executionTime) state.charts.executionTime.destroy();
+      const ctx2 = document.getElementById('executionTimeChart').getContext('2d');
+      state.charts.executionTime = new Chart(ctx2, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [
+            {
+              label: 'Avg Execution Time (sec)',
+              data: execTimes,
+              borderColor: '#a78bfa',
+              backgroundColor: 'rgba(167, 139, 250, 0.16)',
+              fill: true,
+              borderWidth: 2.2,
+              tension: 0.3,
+              pointRadius: timePointRadii,
+              pointHoverRadius: 7,
+              pointBackgroundColor: timePointColors,
+              pointBorderColor: '#0f172a',
+              pointBorderWidth: 1.5
+            },
+            {
+              label: 'Period Baseline Mean (sec)',
+              data: baselineSeries,
+              borderColor: 'rgba(148, 163, 184, 0.55)',
+              borderWidth: 1.5,
+              borderDash: [4, 4],
+              pointRadius: 0,
+              fill: false
+            }
+          ]
+        },
+        options: getCommonChartOptions('Duration (sec)')
+      });
+
+      // 3. Bar Chart: Defect Density & Failed Tests by Suite (or Type if a single suite is selected)
+      const useKloc = state.filters.defectBasis === 'kloc';
+      const groupByType = state.filters.testSuite !== 'ALL';
+      const groupKeys = groupByType ? TEST_TYPES : TEST_SUITES;
+
+      document.getElementById('suiteChartSubtitle').textContent = groupByType
+        ? `Comparing ${useKloc ? 'defects / KLOC' : 'defects / 100 tests'} and failed tests by test type in ${state.filters.testSuite}`
+        : `Comparing ${useKloc ? 'defects / KLOC' : 'defects / 100 tests'} and failed tests across CI suites`;
+
+      const groupedStats = groupKeys.map((key) => {
+        const subset = filteredRecords.filter((r) => (groupByType ? r.testType === key : r.testSuite === key));
+        const m = computeMetrics(subset);
+        return {
+          key,
+          density: Number((useKloc ? m.defectDensityKloc : m.defectDensityPer100).toFixed(2)),
+          failed: m.failed
+        };
+      });
+
+      if (state.charts.suiteComparison) state.charts.suiteComparison.destroy();
+      const ctx3 = document.getElementById('suiteComparisonChart').getContext('2d');
+      state.charts.suiteComparison = new Chart(ctx3, {
+        type: 'bar',
+        data: {
+          labels: groupedStats.map((g) => g.key),
+          datasets: [
+            {
+              label: useKloc ? 'Defect Density (per KLOC)' : 'Defect Density (per 100 tests)',
+              data: groupedStats.map((g) => g.density),
+              yAxisID: 'y',
+              backgroundColor: 'rgba(244, 63, 94, 0.72)',
+              borderColor: '#fb7185',
+              borderWidth: 1,
+              borderRadius: 6
+            },
+            {
+              label: 'Failed Tests Count',
+              data: groupedStats.map((g) => g.failed),
+              yAxisID: 'y1',
+              backgroundColor: 'rgba(56, 189, 248, 0.65)',
+              borderColor: '#38bdf8',
+              borderWidth: 1,
+              borderRadius: 6
+            }
+          ]
+        },
+        options: getCommonChartOptions(useKloc ? 'Defects / KLOC' : 'Defects / 100t', 'Failed Tests')
+      });
+
+      // 4. Doughnut Chart: Test Outcome Distribution (Passed, Failed, Skipped)
+      const totals = computeMetrics(filteredRecords);
+      if (state.charts.outcomeDistribution) state.charts.outcomeDistribution.destroy();
+      const ctx4 = document.getElementById('outcomeDistributionChart').getContext('2d');
+      state.charts.outcomeDistribution = new Chart(ctx4, {
+        type: 'doughnut',
+        data: {
+          labels: ['Passed', 'Failed', 'Skipped'],
+          datasets: [
+            {
+              data: [totals.passed, totals.failed, totals.skipped],
+              backgroundColor: [
+                'rgba(16, 185, 129, 0.85)',
+                'rgba(244, 63, 94, 0.85)',
+                'rgba(245, 158, 11, 0.82)'
+              ],
+              borderColor: '#0f172a',
+              borderWidth: 2.5,
+              hoverOffset: 6
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '64%',
+          plugins: {
+            legend: {
+              position: 'bottom',
+              labels: {
+                color: '#cbd5e1',
+                padding: 16,
+                font: { family: 'Inter, sans-serif', size: 12 },
+                usePointStyle: true
+              }
+            },
+            tooltip: {
+              backgroundColor: '#020617',
+              titleColor: '#f8fafc',
+              bodyColor: '#cbd5e1',
+              borderColor: '#334155',
+              borderWidth: 1,
+              padding: 10,
+              bodyFont: { family: 'JetBrains Mono, monospace', size: 12 },
+              callbacks: {
+                label: (ctx) => {
+                  const val = ctx.parsed || 0;
+                  const sum = totals.testsRun || 1;
+                  const pct = ((val / sum) * 100).toFixed(2);
+                  return ` ${ctx.label}: ${val.toLocaleString()} (${pct}%)`;
+                }
+              }
+            }
+          }
+        }
+      });
+    }
+
+    // --- Table Row Status Classification ---
+    function classifyRunStatus(row) {
+      if (row.passRate < 91.5 || row.failed >= 25 || row.defectsFound >= 6) {
+        return 'CRITICAL';
+      }
+      if (row.passRate < 96.5 || row.defectsFound >= 2 || row.injectedNote) {
+        return 'WARNING';
+      }
+      return 'HEALTHY';
+    }
+
+    function renderStatusBadge(status) {
+      if (status === 'CRITICAL') {
+        return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono-num font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30">CRITICAL</span>`;
+      }
+      if (status === 'WARNING') {
+        return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono-num font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">WARNING</span>`;
+      }
+      return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono-num font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">HEALTHY</span>`;
+    }
+
+    // --- UI Rendering: Sortable, Searchable, Paginated CI Run Table ---
+    function renderTable(filteredRecords) {
+      const searchTerm = state.filters.search.trim().toLowerCase();
+      const statusFilter = state.filters.status;
+
+      let rows = filteredRecords.map((r) => ({
+        ...r,
+        status: classifyRunStatus(r)
+      }));
+
+      if (statusFilter !== 'ALL') {
+        rows = rows.filter((r) => r.status === statusFilter);
+      }
+
+      if (searchTerm) {
+        rows = rows.filter(
+          (r) =>
+            r.date.toLowerCase().includes(searchTerm) ||
+            r.testSuite.toLowerCase().includes(searchTerm) ||
+            r.testType.toLowerCase().includes(searchTerm) ||
+            r.status.toLowerCase().includes(searchTerm) ||
+            (r.injectedNote && r.injectedNote.toLowerCase().includes(searchTerm))
+        );
+      }
+
+      // Sort rows
+      const { key, direction } = state.sort;
+      const mult = direction === 'asc' ? 1 : -1;
+      rows.sort((a, b) => {
+        const valA = a[key];
+        const valB = b[key];
+        if (typeof valA === 'string' && typeof valB === 'string') {
+          return valA.localeCompare(valB) * mult;
+        }
+        return ((Number(valA) || 0) - (Number(valB) || 0)) * mult;
+      });
+
+      // Update sort header indicators
+      document.querySelectorAll('th[data-sort]').forEach((th) => {
+        const colKey = th.getAttribute('data-sort');
+        const indicator = th.querySelector('.sort-indicator');
+        if (!indicator) return;
+        if (colKey === key) {
+          indicator.textContent = direction === 'asc' ? '↑' : '↓';
+          indicator.className = 'sort-indicator ml-1 text-sky-400';
+        } else {
+          indicator.textContent = '↕';
+          indicator.className = 'sort-indicator ml-1 text-slate-600';
+        }
+      });
+
+      // Pagination
+      const totalRows = rows.length;
+      const totalPages = Math.max(1, Math.ceil(totalRows / state.pagination.pageSize));
+      if (state.pagination.page > totalPages) {
+        state.pagination.page = totalPages;
+      }
+
+      const startIdx = (state.pagination.page - 1) * state.pagination.pageSize;
+      const endIdx = Math.min(totalRows, startIdx + state.pagination.pageSize);
+      const pageRows = rows.slice(startIdx, endIdx);
+
+      const tbody = document.getElementById('runsTableBody');
+      tbody.innerHTML = '';
+
+      if (pageRows.length === 0) {
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="12" class="py-8 px-4 text-center text-slate-400 text-sm">
+              No CI pipeline runs match the current filters or search query.
+            </td>
+          </tr>
+        `;
+      } else {
+        pageRows.forEach((r) => {
+          const tr = document.createElement('tr');
+          tr.className = 'hover:bg-slate-800/45 transition';
+          tr.innerHTML = `
+            <td class="py-2.5 px-3.5 font-mono-num text-slate-200 whitespace-nowrap">${r.date}</td>
+            <td class="py-2.5 px-3.5 font-mono-num text-sky-300 whitespace-nowrap">
+              ${r.testSuite}
+              ${r.injectedNote ? `<span class="block text-[10px] font-sans text-amber-300/90">${r.injectedNote}</span>` : ''}
+            </td>
+            <td class="py-2.5 px-3.5 text-slate-300 whitespace-nowrap">${r.testType}</td>
+            <td class="py-2.5 px-3.5 text-right font-mono-num text-slate-200">${r.testsRun}</td>
+            <td class="py-2.5 px-3.5 text-right font-mono-num text-emerald-400">${r.passed}</td>
+            <td class="py-2.5 px-3.5 text-right font-mono-num ${r.failed > 0 ? 'text-rose-400 font-semibold' : 'text-slate-500'}">${r.failed}</td>
+            <td class="py-2.5 px-3.5 text-right font-mono-num text-amber-300/80">${r.skipped}</td>
+            <td class="py-2.5 px-3.5 text-right font-mono-num font-medium ${r.passRate < 94 ? 'text-rose-400' : r.passRate < 97 ? 'text-amber-300' : 'text-emerald-300'}">${r.passRate.toFixed(1)}%</td>
+            <td class="py-2.5 px-3.5 text-right font-mono-num ${r.defectsFound >= 4 ? 'text-rose-400 font-semibold' : r.defectsFound > 0 ? 'text-violet-300' : 'text-slate-500'}">${r.defectsFound}</td>
+            <td class="py-2.5 px-3.5 text-right font-mono-num text-slate-300">${r.executionTimeSec.toFixed(1)}s</td>
+            <td class="py-2.5 px-3.5 text-right font-mono-num text-sky-200">${r.codeCoveragePct.toFixed(1)}%</td>
+            <td class="py-2.5 px-3.5 text-center whitespace-nowrap">${renderStatusBadge(r.status)}</td>
+          `;
+          tbody.appendChild(tr);
+        });
+      }
+
+      document.getElementById('tablePaginationInfo').textContent =
+        totalRows === 0 ? 'Showing 0–0 of 0 runs' : `Showing ${startIdx + 1}–${endIdx} of ${totalRows} runs`;
+      document.getElementById('tablePageIndicator').textContent = `Page ${state.pagination.page} of ${totalPages}`;
+      document.getElementById('btnPrevPage').disabled = state.pagination.page <= 1;
+      document.getElementById('btnNextPage').disabled = state.pagination.page >= totalPages;
+    }
+
+    // --- Export Filtered Data as CSV or JSON ---
+    function exportFilteredData(format) {
+      try {
+        const rows = getFilteredRecords();
+        if (!rows.length) {
+          showToast('No records available to export under active filters.', 'warn');
+          return;
+        }
+
+        const stamp = `${END_DATE_ISO}_${state.filters.timePeriod}d`;
+        let blobContent = '';
+        let mimeType = '';
+        let filename = '';
+
+        if (format === 'json') {
+          blobContent = JSON.stringify(rows, null, 2);
+          mimeType = 'application/json;charset=utf-8;';
+          filename = `ci-test-health_${stamp}.json`;
+        } else {
+          const headers = [
+            'date', 'testSuite', 'testType', 'testsRun', 'passed', 'failed',
+            'skipped', 'passRate', 'defectsFound', 'executionTimeSec',
+            'codeCoveragePct', 'linesOfCodeK', 'injectedNote'
+          ];
+          const escapeCsv = (val) => {
+            const str = val === null || val === undefined ? '' : String(val);
+            return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+          };
+          const lines = [
+            headers.join(','),
+            ...rows.map((r) => headers.map((h) => escapeCsv(r[h])).join(','))
+          ];
+          blobContent = lines.join('\n');
+          mimeType = 'text/csv;charset=utf-8;';
+          filename = `ci-test-health_${stamp}.csv`;
+        }
+
+        const blob = new Blob([blobContent], { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+
+        showToast(`Exported ${rows.length} CI records as ${format.toUpperCase()}.`, 'success');
+      } catch (err) {
+        console.error('Export failed:', err);
+        showToast('Could not export dataset.', 'warn');
+      }
+    }
+
+    // --- Master Dashboard Refresh Pipeline ---
+    function refreshDashboard() {
+      try {
+        const filteredRecords = getFilteredRecords();
+        const prevRecords = getPreviousPeriodRecords();
+
+        const currMetrics = computeMetrics(filteredRecords);
+        const prevMetrics = computeMetrics(prevRecords);
+        const dailySeries = aggregateByDate(filteredRecords);
+        const anomalyResult = detectAnomalies(dailySeries, filteredRecords);
+
+        renderKpis(currMetrics, prevMetrics);
+        renderSummaryAndAnomalies(currMetrics, anomalyResult);
+        renderCharts(filteredRecords, dailySeries, anomalyResult);
+        renderTable(filteredRecords);
+      } catch (err) {
+        console.error('Dashboard update error:', err);
+        showToast('An error occurred while updating telemetry views.', 'warn');
+      }
+    }
+
+    // --- Event Listeners Setup ---
+    function bindEvents() {
+      document.getElementById('filterTimePeriod').addEventListener('change', (e) => {
+        state.filters.timePeriod = Number(e.target.value);
+        state.pagination.page = 1;
+        refreshDashboard();
+      });
+
+      document.getElementById('filterTestSuite').addEventListener('change', (e) => {
+        state.filters.testSuite = e.target.value;
+        state.pagination.page = 1;
+        refreshDashboard();
+      });
+
+      document.getElementById('filterTestType').addEventListener('change', (e) => {
+        state.filters.testType = e.target.value;
+        state.pagination.page = 1;
+        refreshDashboard();
+      });
+
+      document.getElementById('filterDefectBasis').addEventListener('change', (e) => {
+        state.filters.defectBasis = e.target.value;
+        refreshDashboard();
+      });
+
+      document.getElementById('btnClearFilters').addEventListener('click', () => {
+        state.filters.timePeriod = 30;
+        state.filters.testSuite = 'ALL';
+        state.filters.testType = 'ALL';
+        state.filters.defectBasis = 'kloc';
+        state.filters.search = '';
+        state.filters.status = 'ALL';
+        state.pagination.page = 1;
+
+        document.getElementById('filterTimePeriod').value = '30';
+        document.getElementById('filterTestSuite').value = 'ALL';
+        document.getElementById('filterTestType').value = 'ALL';
+        document.getElementById('filterDefectBasis').value = 'kloc';
+        document.getElementById('tableSearchInput').value = '';
+        document.getElementById('tableStatusFilter').value = 'ALL';
+
+        refreshDashboard();
+        showToast('Filters reset to default 30-day view.', 'info');
+      });
+
+      document.getElementById('btnResimulate').addEventListener('click', () => {
+        state.seed = (Date.now() + Math.floor(Math.random() * 100000)) >>> 0;
+        state.isRandomized = true;
+        state.dataset = generateSimulatedDataset(state.seed, true);
+        state.pagination.page = 1;
+        refreshDashboard();
+        showToast('Generated new randomized 35-day CI run simulation.', 'success');
+      });
+
+      document.getElementById('btnResetDefault').addEventListener('click', () => {
+        state.seed = 20261203;
+        state.isRandomized = false;
+        state.dataset = generateSimulatedDataset(state.seed, false);
+        state.pagination.page = 1;
+        refreshDashboard();
+        showToast('Restored canonical baseline CI dataset.', 'info');
+      });
+
+      document.getElementById('btnExportCsv').addEventListener('click', () => exportFilteredData('csv'));
+      document.getElementById('btnExportJson').addEventListener('click', () => exportFilteredData('json'));
+
+      document.getElementById('tableSearchInput').addEventListener('input', (e) => {
+        state.filters.search = e.target.value;
+        state.pagination.page = 1;
+        renderTable(getFilteredRecords());
+      });
+
+      document.getElementById('tableStatusFilter').addEventListener('change', (e) => {
+        state.filters.status = e.target.value;
+        state.pagination.page = 1;
+        renderTable(getFilteredRecords());
+      });
+
+      document.querySelectorAll('th[data-sort]').forEach((th) => {
+        th.addEventListener('click', () => {
+          const colKey = th.getAttribute('data-sort');
+          if (state.sort.key === colKey) {
+            state.sort.direction = state.sort.direction === 'asc' ? 'desc' : 'asc';
+          } else {
+            state.sort.key = colKey;
+            state.sort.direction = colKey === 'date' ? 'desc' : 'asc';
+          }
+          renderTable(getFilteredRecords());
+        });
+      });
+
+      document.getElementById('btnPrevPage').addEventListener('click', () => {
+        if (state.pagination.page > 1) {
+          state.pagination.page -= 1;
+          renderTable(getFilteredRecords());
+        }
+      });
+
+      document.getElementById('btnNextPage').addEventListener('click', () => {
+        state.pagination.page += 1;
+        renderTable(getFilteredRecords());
+      });
+    }
+
+    // --- Initialization ---
+    window.addEventListener('DOMContentLoaded', () => {
+      state.dataset = generateSimulatedDataset(state.seed, false);
+      bindEvents();
+      refreshDashboard();
+    });
+  </script>
+</body>
+</html>
